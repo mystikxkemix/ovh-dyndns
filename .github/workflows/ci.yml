@@ -3,6 +3,8 @@ name: CI
 on:
   push:
   pull_request:
+  # Manual run from the Actions tab or the API, to rebuild master without a commit.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -35,7 +37,7 @@ jobs:
   image:
     name: Publish image
     needs: [test]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     permissions:
       contents: read
