@@ -13,17 +13,22 @@ every operation with its side effects. Never print or commit DynHost passwords.
 
 | Package | Role |
 |---|---|
-| `internal/store` | `config.json` in `DATA_DIR`: settings, hosts, last status. Atomic writes, mode 0600 |
+| `internal/store` | `config.json` in `DATA_DIR`: settings, domain logins, hosts, last status. Atomic writes, mode 0600. `Data.Login` picks a host's login |
 | `internal/publicip` | Public IPv4 from plain-text sources, IPv4-only dialer, rejects private ranges |
 | `internal/ovh` | DynDNS GET with basic auth; `Parse` maps answers to OK / temporary / permanent |
 | `internal/syncer` | Timer loop and update rules (below), in-memory activity log |
 | `internal/api` | Handlers, embedded `web/index.html` and `web/openapi.json` |
 
+Logins (`store.Data.Login`): the host's own username/password win field by
+field; an empty field comes from the most specific domain that covers the host
+(`example.com` covers itself and `*.example.com`, not `notexample.com`). A host
+without a complete login is never sent to OVH: result `nologin`, blocked.
+
 Update rules (`syncer.syncHost`):
 - Skip a host when OVH already accepted the current IP (`good`/`nochg`). This
   avoids OVH `abuse` blocks.
-- A permanent error (`badauth`, `nohost`, `notfqdn`, `abuse`) sets `Blocked`;
-  automatic runs skip it. Editing the host, changing the default login, a forced
+- A permanent error (`badauth`, `nohost`, `notfqdn`, `abuse`, `nologin`) sets `Blocked`;
+  automatic runs skip it. Editing the host, saving or deleting its domain login, a forced
   sync or a single-host sync clears it.
 - Temporary errors (`911`, `dnserr`, network) are retried at the next run.
 

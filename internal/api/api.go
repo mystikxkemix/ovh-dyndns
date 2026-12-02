@@ -46,6 +46,9 @@ func (s *Server) Handler() http.Handler {
 	api.HandleFunc("GET /api/status", s.getStatus)
 	api.HandleFunc("GET /api/settings", s.getSettings)
 	api.HandleFunc("PATCH /api/settings", s.patchSettings)
+	api.HandleFunc("GET /api/domains", s.listDomains)
+	api.HandleFunc("PUT /api/domains/{name}", s.putDomain)
+	api.HandleFunc("DELETE /api/domains/{name}", s.deleteDomain)
 	api.HandleFunc("GET /api/hosts", s.listHosts)
 	api.HandleFunc("POST /api/hosts", s.createHost)
 	api.HandleFunc("GET /api/hosts/{id}", s.getHost)
@@ -104,36 +107,52 @@ func (s *Server) openAPI(static fs.FS) http.HandlerFunc {
 // ---- Views (what the API returns; passwords never leave the server) ----
 
 type hostView struct {
-	ID                  string     `json:"id"`
-	Hostname            string     `json:"hostname"`
-	Username            string     `json:"username"`
-	UsesDefaultUsername bool       `json:"usesDefaultUsername"`
-	HasPassword         bool       `json:"hasPassword"`
-	UsesDefaultPassword bool       `json:"usesDefaultPassword"`
-	Enabled             bool       `json:"enabled"`
-	State               string     `json:"state"`
-	LastIP              string     `json:"lastIp"`
-	LastResult          string     `json:"lastResult"`
-	LastMessage         string     `json:"lastMessage"`
-	LastSyncAt          *time.Time `json:"lastSyncAt"`
-	LastChangeAt        *time.Time `json:"lastChangeAt"`
-	Blocked             bool       `json:"blocked"`
+	ID       string `json:"id"`
+	Hostname string `json:"hostname"`
+	// Username is the login in use (own or from the domain).
+	Username string `json:"username"`
+	// LoginSource is host, domain or none (see store.Login*).
+	LoginSource string `json:"loginSource"`
+	// Domain is the domain login that covers the host, "" when none.
+	Domain       string     `json:"domain"`
+	OwnUsername  bool       `json:"ownUsername"`
+	OwnPassword  bool       `json:"ownPassword"`
+	Enabled      bool       `json:"enabled"`
+	State        string     `json:"state"`
+	LastIP       string     `json:"lastIp"`
+	LastResult   string     `json:"lastResult"`
+	LastMessage  string     `json:"lastMessage"`
+	LastSyncAt   *time.Time `json:"lastSyncAt"`
+	LastChangeAt *time.Time `json:"lastChangeAt"`
+	Blocked      bool       `json:"blocked"`
 }
 
 func toView(h store.Host, d store.Data) hostView {
-	v := hostView{
-		ID: h.ID, Hostname: h.Hostname, Username: h.Username, Enabled: h.Enabled,
-		HasPassword: h.Password != "", LastIP: h.LastIP, LastResult: h.LastResult,
+	user, _, source, domain := d.Login(h)
+	return hostView{
+		ID: h.ID, Hostname: h.Hostname, Username: user, LoginSource: source, Domain: domain,
+		OwnUsername: h.Username != "", OwnPassword: h.Password != "", Enabled: h.Enabled,
+		State: hostState(h, d.PublicIP), LastIP: h.LastIP, LastResult: h.LastResult,
 		LastMessage: h.LastMessage, LastSyncAt: h.LastSyncAt, LastChangeAt: h.LastChangeAt,
 		Blocked: h.Blocked,
 	}
-	if h.Username == "" {
-		v.Username, v.UsesDefaultUsername = d.Settings.DefaultUsername, true
+}
+
+type domainView struct {
+	Name        string `json:"name"`
+	Username    string `json:"username"`
+	HasPassword bool   `json:"hasPassword"`
+	// Hosts counts the hosts that use this domain's login.
+	Hosts int `json:"hosts"`
+}
+
+func toDomainView(dom store.Domain, d store.Data) domainView {
+	v := domainView{Name: dom.Name, Username: dom.Username, HasPassword: dom.Password != ""}
+	for _, h := range d.Hosts {
+		if covering, ok := d.DomainFor(h.Hostname); ok && covering.Name == dom.Name && (h.Username == "" || h.Password == "") {
+			v.Hosts++
+		}
 	}
-	if h.Password == "" {
-		v.HasPassword, v.UsesDefaultPassword = d.Settings.DefaultPassword != "", true
-	}
-	v.State = hostState(h, d.PublicIP)
 	return v
 }
 
@@ -155,17 +174,12 @@ func hostState(h store.Host, publicIP string) string {
 }
 
 type settingsView struct {
-	IntervalSeconds    int      `json:"intervalSeconds"`
-	DefaultUsername    string   `json:"defaultUsername"`
-	HasDefaultPassword bool     `json:"hasDefaultPassword"`
-	IPSources          []string `json:"ipSources"`
+	IntervalSeconds int      `json:"intervalSeconds"`
+	IPSources       []string `json:"ipSources"`
 }
 
 func toSettingsView(st store.Settings) settingsView {
-	return settingsView{
-		IntervalSeconds: st.IntervalSeconds, DefaultUsername: st.DefaultUsername,
-		HasDefaultPassword: st.DefaultPassword != "", IPSources: st.IPSources,
-	}
+	return settingsView{IntervalSeconds: st.IntervalSeconds, IPSources: st.IPSources}
 }
 
 // ---- Handlers ----
@@ -200,8 +214,6 @@ func (s *Server) getSettings(w http.ResponseWriter, _ *http.Request) {
 
 type settingsPatch struct {
 	IntervalSeconds *int      `json:"intervalSeconds"`
-	DefaultUsername *string   `json:"defaultUsername"`
-	DefaultPassword *string   `json:"defaultPassword"`
 	IPSources       *[]string `json:"ipSources"`
 }
 
@@ -222,28 +234,12 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	credsChanged := in.DefaultUsername != nil || in.DefaultPassword != nil
 	err := s.Store.Update(func(d *store.Data) error {
-		st := &d.Settings
 		if in.IntervalSeconds != nil {
-			st.IntervalSeconds = *in.IntervalSeconds
-		}
-		if in.DefaultUsername != nil {
-			st.DefaultUsername = strings.TrimSpace(*in.DefaultUsername)
-		}
-		if in.DefaultPassword != nil {
-			st.DefaultPassword = *in.DefaultPassword
+			d.Settings.IntervalSeconds = *in.IntervalSeconds
 		}
 		if in.IPSources != nil {
-			st.IPSources = *in.IPSources
-		}
-		if credsChanged {
-			// New default login: retry the hosts that use it.
-			for i := range d.Hosts {
-				if d.Hosts[i].Username == "" || d.Hosts[i].Password == "" {
-					resetStatus(&d.Hosts[i])
-				}
-			}
+			d.Settings.IPSources = *in.IPSources
 		}
 		return nil
 	})
@@ -251,10 +247,127 @@ func (s *Server) patchSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if in.IntervalSeconds != nil || credsChanged {
+	if in.IntervalSeconds != nil {
 		s.Syncer.Reschedule()
 	}
 	s.getSettings(w, r)
+}
+
+func (s *Server) listDomains(w http.ResponseWriter, _ *http.Request) {
+	d := s.Store.Snapshot()
+	out := make([]domainView, 0, len(d.Domains))
+	for _, dom := range d.Domains {
+		out = append(out, toDomainView(dom, d))
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+type domainInput struct {
+	Username *string `json:"username"`
+	Password *string `json:"password"`
+}
+
+// putDomain creates or changes the login of a domain. The hosts that use it
+// are unblocked and sent again at the next sync.
+func (s *Server) putDomain(w http.ResponseWriter, r *http.Request) {
+	name, err := cleanHostname(r.PathValue("name"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, strings.Replace(err.Error(), "hostname", "domain", 1))
+		return
+	}
+	var in domainInput
+	if !readJSON(w, r, &in) {
+		return
+	}
+	created := false
+	err = s.Store.Update(func(d *store.Data) error {
+		idx := -1
+		for i := range d.Domains {
+			if d.Domains[i].Name == name {
+				idx = i
+			}
+		}
+		if idx < 0 {
+			if in.Username == nil || strings.TrimSpace(*in.Username) == "" || in.Password == nil || *in.Password == "" {
+				return errNewDomain
+			}
+			d.Domains = append(d.Domains, store.Domain{Name: name})
+			idx, created = len(d.Domains)-1, true
+		}
+		dom := &d.Domains[idx]
+		if in.Username != nil {
+			dom.Username = strings.TrimSpace(*in.Username)
+		}
+		if in.Password != nil && *in.Password != "" {
+			dom.Password = *in.Password
+		}
+		if dom.Username == "" {
+			return errEmptyUser
+		}
+		resetDomainHosts(d, name)
+		return nil
+	})
+	if errors.Is(err, errNewDomain) || errors.Is(err, errEmptyUser) {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.Syncer.Reschedule()
+	d := s.Store.Snapshot()
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	for _, dom := range d.Domains {
+		if dom.Name == name {
+			writeJSON(w, status, toDomainView(dom, d))
+			return
+		}
+	}
+}
+
+var (
+	errNewDomain = errors.New("a new domain needs a username and a password")
+	errEmptyUser = errors.New("username cannot be empty")
+)
+
+func (s *Server) deleteDomain(w http.ResponseWriter, r *http.Request) {
+	name := strings.ToLower(r.PathValue("name"))
+	err := s.Store.Update(func(d *store.Data) error {
+		for i, dom := range d.Domains {
+			if dom.Name == name {
+				d.Domains = append(d.Domains[:i], d.Domains[i+1:]...)
+				// A shorter domain may now cover these hosts: let them retry.
+				resetDomainHosts(d, name)
+				return nil
+			}
+		}
+		return store.ErrNotFound
+	})
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "domain not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// resetDomainHosts clears the status of the hosts under domain that take at
+// least one login field from a domain, so the next sync uses the new login.
+func resetDomainHosts(d *store.Data, domain string) {
+	scope := store.Domain{Name: domain}
+	for i := range d.Hosts {
+		h := &d.Hosts[i]
+		if scope.Covers(h.Hostname) && (h.Username == "" || h.Password == "") {
+			resetStatus(h)
+		}
+	}
 }
 
 func (s *Server) listHosts(w http.ResponseWriter, _ *http.Request) {

@@ -69,8 +69,8 @@ func do(t *testing.T, srv *httptest.Server, method, path, body, token string) (i
 func TestHostLifecycle(t *testing.T) {
 	srv := newServer(t, "")
 
-	code, h, _ := do(t, srv, "POST", "/api/hosts", `{"hostname":" Home.Example.com. ","password":"secret"}`, "")
-	if code != 201 || h["hostname"] != "home.example.com" || h["hasPassword"] != true || h["state"] != "pending" {
+	code, h, _ := do(t, srv, "POST", "/api/hosts", `{"hostname":" Home.Example.com. ","username":"own","password":"secret"}`, "")
+	if code != 201 || h["hostname"] != "home.example.com" || h["loginSource"] != "host" || h["state"] != "pending" {
 		t.Fatalf("create: %d %v", code, h)
 	}
 	if _, leaked := h["password"]; leaked {
@@ -114,14 +114,55 @@ func TestHostLifecycle(t *testing.T) {
 	}
 }
 
+func TestDomainLogin(t *testing.T) {
+	srv := newServer(t, "")
+	// A host without any login cannot be sent: it is blocked, OVH is not called.
+	_, h, _ := do(t, srv, "POST", "/api/hosts", `{"hostname":"vpn.example.com"}`, "")
+	id := h["id"].(string)
+	do(t, srv, "POST", "/api/sync", "", "")
+	_, h, _ = do(t, srv, "GET", "/api/hosts/"+id, "", "")
+	if h["state"] != "blocked" || h["lastResult"] != "nologin" || h["loginSource"] != "none" {
+		t.Fatalf("no login: %v", h)
+	}
+
+	if code, _, _ := do(t, srv, "PUT", "/api/domains/example.com", `{"username":"zone"}`, ""); code != 400 {
+		t.Errorf("new domain without password: %d", code)
+	}
+	code, dom, _ := do(t, srv, "PUT", "/api/domains/Example.COM", `{"username":"zone","password":"p"}`, "")
+	if code != 201 || dom["name"] != "example.com" || dom["hasPassword"] != true || dom["hosts"] != 1.0 {
+		t.Fatalf("create domain: %d %v", code, dom)
+	}
+	if _, leaked := dom["password"]; leaked {
+		t.Fatal("domain password returned")
+	}
+	// The domain login unblocks the host.
+	_, h, _ = do(t, srv, "GET", "/api/hosts/"+id, "", "")
+	if h["blocked"] != false || h["loginSource"] != "domain" || h["domain"] != "example.com" || h["username"] != "zone" {
+		t.Fatalf("after domain: %v", h)
+	}
+	// Changing only the username keeps the password.
+	code, dom, _ = do(t, srv, "PUT", "/api/domains/example.com", `{"username":"zone2"}`, "")
+	if code != 200 || dom["username"] != "zone2" || dom["hasPassword"] != true {
+		t.Fatalf("update domain: %d %v", code, dom)
+	}
+	_, list, _ := do(t, srv, "GET", "/api/domains", "", "")
+	_, _, arr := do(t, srv, "GET", "/api/domains", "", "")
+	if list != nil || len(arr) != 1 {
+		t.Fatalf("list domains: %v", arr)
+	}
+	if code, _, _ := do(t, srv, "DELETE", "/api/domains/example.com", "", ""); code != 204 {
+		t.Errorf("delete domain: %d", code)
+	}
+	if code, _, _ := do(t, srv, "DELETE", "/api/domains/example.com", "", ""); code != 404 {
+		t.Errorf("delete missing domain: %d", code)
+	}
+}
+
 func TestSettings(t *testing.T) {
 	srv := newServer(t, "")
-	code, s, _ := do(t, srv, "PATCH", "/api/settings", `{"defaultUsername":"zone-user","defaultPassword":"x","intervalSeconds":120}`, "")
-	if code != 200 || s["defaultUsername"] != "zone-user" || s["hasDefaultPassword"] != true || s["intervalSeconds"] != 120.0 {
+	code, s, _ := do(t, srv, "PATCH", "/api/settings", `{"intervalSeconds":120}`, "")
+	if code != 200 || s["intervalSeconds"] != 120.0 {
 		t.Fatalf("patch: %d %v", code, s)
-	}
-	if _, leaked := s["defaultPassword"]; leaked {
-		t.Fatal("default password returned")
 	}
 	if code, _, _ := do(t, srv, "PATCH", "/api/settings", `{"intervalSeconds":5}`, ""); code != 400 {
 		t.Errorf("small interval: %d", code)
@@ -178,6 +219,7 @@ func TestSpecMatchesRoutes(t *testing.T) {
 	}
 	want := []string{
 		"GET /healthz", "GET /api/status", "GET /api/settings", "PATCH /api/settings",
+		"GET /api/domains", "PUT /api/domains/{name}", "DELETE /api/domains/{name}",
 		"GET /api/hosts", "POST /api/hosts", "GET /api/hosts/{id}", "PATCH /api/hosts/{id}",
 		"DELETE /api/hosts/{id}", "POST /api/hosts/{id}/sync", "POST /api/sync", "GET /api/events",
 	}
@@ -191,8 +233,9 @@ func TestSpecMatchesRoutes(t *testing.T) {
 	for _, op := range want {
 		method, path, _ := strings.Cut(op, " ")
 		path = strings.ReplaceAll(path, "{id}", "missing")
+		path = strings.ReplaceAll(path, "{name}", "missing.example.com")
 		body := ""
-		if method == "POST" || method == "PATCH" {
+		if method == "POST" || method == "PATCH" || method == "PUT" {
 			body = "{}"
 		}
 		code, obj, _ := do(t, srv, method, path, body, "")

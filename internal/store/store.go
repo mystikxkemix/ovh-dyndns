@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -32,13 +33,29 @@ var DefaultIPSources = []string{
 type Settings struct {
 	// IntervalSeconds is the time between two public IP checks.
 	IntervalSeconds int `json:"intervalSeconds"`
-	// DefaultUsername and DefaultPassword are used by hosts without their own
-	// DynHost login. OVH often uses one login for all the subdomains of a zone.
-	DefaultUsername string `json:"defaultUsername"`
-	DefaultPassword string `json:"defaultPassword"`
 	// IPSources are tried in order until one returns a valid public IPv4.
 	IPSources []string `json:"ipSources"`
 }
+
+// Domain is a DynHost login shared by a domain and all its subdomains, the
+// way OVH creates them (one login per zone, subdomain "*").
+type Domain struct {
+	Name     string `json:"name"`
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+// Covers is true when hostname is the domain itself or one of its subdomains.
+func (d Domain) Covers(hostname string) bool {
+	return hostname == d.Name || strings.HasSuffix(hostname, "."+d.Name)
+}
+
+// Login sources, as returned by Data.Login.
+const (
+	LoginHost   = "host"   // the host's own username and password
+	LoginDomain = "domain" // the login of the domain that covers the host
+	LoginNone   = "none"   // no complete login: the host cannot be updated
+)
 
 // Host is one DynHost record (a hostname that must point to the home IP).
 type Host struct {
@@ -63,12 +80,51 @@ type Host struct {
 // Data is the whole content of the file.
 type Data struct {
 	Settings         Settings   `json:"settings"`
+	Domains          []Domain   `json:"domains"`
 	Hosts            []Host     `json:"hosts"`
 	PublicIP         string     `json:"publicIp"`
 	PublicIPSource   string     `json:"publicIpSource"`
 	PublicIPAt       *time.Time `json:"publicIpAt"`
 	PublicIPError    string     `json:"publicIpError"`
 	PublicIPChangeAt *time.Time `json:"publicIpChangeAt"`
+}
+
+// DomainFor returns the most specific domain that covers hostname, so a login
+// for "home.example.com" wins over one for "example.com".
+func (d Data) DomainFor(hostname string) (Domain, bool) {
+	best, found := Domain{}, false
+	for _, dom := range d.Domains {
+		if dom.Covers(hostname) && len(dom.Name) > len(best.Name) {
+			best, found = dom, true
+		}
+	}
+	return best, found
+}
+
+// Login returns the DynHost login to use for h. The host's own fields win;
+// an empty field is taken from the domain that covers the host. source is
+// LoginHost, LoginDomain (with the domain name) or LoginNone.
+func (d Data) Login(h Host) (username, password, source, domain string) {
+	username, password = h.Username, h.Password
+	dom, found := d.DomainFor(h.Hostname)
+	if found {
+		domain = dom.Name
+		if username == "" {
+			username = dom.Username
+		}
+		if password == "" {
+			password = dom.Password
+		}
+	}
+	switch {
+	case username == "" || password == "":
+		source = LoginNone
+	case h.Username != "" && h.Password != "":
+		source = LoginHost
+	default:
+		source = LoginDomain
+	}
+	return username, password, source, domain
 }
 
 // ErrNotFound is returned when no host has the given id.
@@ -98,6 +154,9 @@ func Open(path string) (*Store, error) {
 	s.data.Settings = Normalize(s.data.Settings)
 	if s.data.Hosts == nil {
 		s.data.Hosts = []Host{}
+	}
+	if s.data.Domains == nil {
+		s.data.Domains = []Domain{}
 	}
 	return s, nil
 }
@@ -184,6 +243,10 @@ func NewID() string {
 func clone(d Data) Data {
 	out := d
 	out.Hosts = append([]Host(nil), d.Hosts...)
+	out.Domains = append([]Domain(nil), d.Domains...)
+	if out.Domains == nil {
+		out.Domains = []Domain{}
+	}
 	out.Settings.IPSources = append([]string(nil), d.Settings.IPSources...)
 	if out.Hosts == nil {
 		out.Hosts = []Host{}

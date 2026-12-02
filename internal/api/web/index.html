@@ -44,6 +44,10 @@
   textarea { min-height: 84px; resize: vertical; }
   label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 10px; }
   label input, label textarea { margin-top: 4px; }
+  label.check { display: flex; gap: 8px; align-items: center; color: var(--text); }
+  label.check input { width: auto; margin: 0; }
+  .msg.err, .err-text { color: var(--err); }
+  #domainForm { margin-top: 14px; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
   .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0 16px; }
   table { width: 100%; border-collapse: collapse; }
@@ -104,12 +108,34 @@
     <h2>Add hosts</h2>
     <form id="addForm">
       <label>Hostnames (one per line or separated by commas)
-        <textarea id="addNames" placeholder="home.example.com&#10;vpn.example.com" required></textarea></label>
+        <textarea id="addNames" placeholder="example.com&#10;home.example.com&#10;vpn.example.com" required></textarea></label>
+      <p class="msg">Hosts use the login of their domain. Fill the login below only for a domain without one
+        (or to replace it). It is then used by the domain and all its subdomains.</p>
       <div class="grid2">
-        <label>DynHost username (empty: default)<input id="addUser" autocomplete="off"></label>
-        <label>DynHost password (empty: default)<input id="addPass" type="password" autocomplete="new-password"></label>
+        <label>DynHost username<input id="addUser" autocomplete="off"></label>
+        <label>DynHost password<input id="addPass" type="password" autocomplete="new-password"></label>
       </div>
+      <label class="check"><input type="checkbox" id="addOwn"> Use this login only for these hosts, not for the whole domain</label>
       <button class="primary" type="submit">Add</button>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>Domain logins</h2>
+    <p class="msg">One DynHost login per domain, used by the domain and all its subdomains
+      (OVH Control Panel → domain → DynHost → Manage access).</p>
+    <table>
+      <thead><tr><th>Domain</th><th>Username</th><th>Hosts</th><th></th></tr></thead>
+      <tbody id="domains"></tbody>
+    </table>
+    <form id="domainForm">
+      <div class="grid2">
+        <label>Domain<input id="domName" placeholder="example.com" required></label>
+        <label>DynHost username<input id="domUser" autocomplete="off" required></label>
+        <label>DynHost password <span class="muted" id="domPassHint"></span>
+          <input id="domPass" type="password" autocomplete="new-password"></label>
+      </div>
+      <button class="primary" type="submit">Save domain login</button>
     </form>
   </section>
 
@@ -117,9 +143,6 @@
     <h2>Settings</h2>
     <form id="settingsForm">
       <div class="grid2">
-        <label>Default DynHost username<input id="defUser" autocomplete="off"></label>
-        <label>Default DynHost password <span id="defPassHint"></span>
-          <input id="defPass" type="password" autocomplete="new-password" placeholder="unchanged"></label>
         <label>Check every (seconds, min 60)<input id="interval" type="number" min="60" max="86400"></label>
       </div>
       <label>Public IP sources (one URL per line, tried in order)<textarea id="sources"></textarea></label>
@@ -137,8 +160,8 @@
   <form method="dialog" id="editForm">
     <h2>Edit host</h2>
     <label>Hostname<input id="editName" required></label>
-    <label>DynHost username (empty: default)<input id="editUser" autocomplete="off"></label>
-    <label>DynHost password <span class="muted">(empty: keep; "-" to use the default)</span>
+    <label>Own DynHost username (empty: domain login)<input id="editUser" autocomplete="off"></label>
+    <label>Own DynHost password <span class="muted">(empty: keep; "-" to use the domain login)</span>
       <input id="editPass" type="password" autocomplete="new-password"></label>
     <div class="row">
       <button class="primary" value="save">Save</button>
@@ -153,6 +176,7 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
 let hostsById = {};
+let domains = [];
 let editingId = null;
 
 // ---- API ----
@@ -233,9 +257,12 @@ function renderHosts(hosts) {
   hosts.sort((a, b) => a.hostname.localeCompare(b.hostname));
   for (const h of hosts) {
     hostsById[h.id] = h;
-    const login = h.username ? (h.usesDefaultUsername ? "default login" : h.username) : "no login set";
+    const login = h.loginSource === "host" ? "own login " + h.username
+      : h.loginSource === "domain" ? "login of " + h.domain + (h.ownUsername || h.ownPassword ? " (partly own)" : "")
+      : "no login: add one for " + guessDomain(h.hostname);
     body.append(el("tr", {},
-      el("td", {}, el("div", { class: "host" }, h.hostname), el("div", { class: "msg" }, login + (h.hasPassword ? "" : ", no password"))),
+      el("td", {}, el("div", { class: "host" }, h.hostname),
+        el("div", { class: "msg" + (h.loginSource === "none" ? " err" : "") }, login)),
       el("td", {}, el("span", { class: "badge s-" + h.state }, h.state),
         h.lastMessage && h.state !== "ok" ? el("div", { class: "msg" }, h.lastMessage) : null),
       el("td", {}, h.lastIp || "–"),
@@ -248,10 +275,49 @@ function renderHosts(hosts) {
   }
 }
 
+// guessDomain returns the domain login that covers a hostname, or else its
+// last two labels (right for .fr / .com; edit it for zones like .co.uk).
+function guessDomain(hostname) {
+  let best = "";
+  for (const d of domains) {
+    if ((hostname === d.name || hostname.endsWith("." + d.name)) && d.name.length > best.length) best = d.name;
+  }
+  return best || hostname.split(".").slice(-2).join(".");
+}
+
+function renderDomains(list) {
+  domains = list;
+  const body = $("domains"); body.replaceChildren();
+  if (!list.length) {
+    body.append(el("tr", {}, el("td", { colspan: "4", class: "empty" }, "No domain login yet.")));
+    return;
+  }
+  list.sort((a, b) => a.name.localeCompare(b.name));
+  for (const d of list) {
+    body.append(el("tr", {},
+      el("td", { class: "host" }, d.name),
+      el("td", {}, d.username, d.hasPassword ? null : el("div", { class: "msg err" }, "no password")),
+      el("td", {}, String(d.hosts)),
+      el("td", { class: "actions" },
+        el("button", { onclick: () => editDomain(d.name) }, "Edit"), " ",
+        el("button", { class: "danger", onclick: () => removeDomain(d.name) }, "Delete"))));
+  }
+}
+
+function editDomain(name) {
+  const d = domains.find((x) => x.name === name);
+  $("domName").value = d.name; $("domUser").value = d.username; $("domPass").value = "";
+  $("domPassHint").textContent = "(empty: keep)";
+  $("domUser").focus();
+}
+
+async function removeDomain(name) {
+  if (!confirm(`Remove the login of ${name}? Its hosts stop being updated until they get another login.`)) return;
+  try { await api("DELETE", "/api/domains/" + encodeURIComponent(name)); } catch (e) { toast(e.message); }
+  refresh();
+}
+
 function renderSettings(s) {
-  $("defUser").value = s.defaultUsername;
-  $("defPassHint").textContent = s.hasDefaultPassword ? "(set)" : "(not set)";
-  $("defPass").value = "";
   $("interval").value = s.intervalSeconds;
   $("sources").value = s.ipSources.join("\n");
 }
@@ -268,8 +334,9 @@ function renderEvents(events) {
 
 async function refresh(all) {
   try {
-    const [status, hosts, events] = await Promise.all([api("GET", "/api/status"), api("GET", "/api/hosts"), api("GET", "/api/events?limit=50")]);
-    renderStatus(status); renderHosts(hosts); renderEvents(events);
+    const [status, doms, hosts, events] = await Promise.all([api("GET", "/api/status"), api("GET", "/api/domains"),
+      api("GET", "/api/hosts"), api("GET", "/api/events?limit=50")]);
+    renderStatus(status); renderDomains(doms); renderHosts(hosts); renderEvents(events);
     if (all) renderSettings(await api("GET", "/api/settings"));
   } catch (e) { toast(e.message); }
 }
@@ -307,7 +374,7 @@ async function removeHost(id) {
 function openEdit(id) {
   const h = hostsById[id]; editingId = id;
   $("editName").value = h.hostname;
-  $("editUser").value = h.usesDefaultUsername ? "" : h.username;
+  $("editUser").value = h.ownUsername ? h.username : "";
   $("editPass").value = "";
   $("editDlg").showModal();
 }
@@ -323,16 +390,27 @@ $("editDlg").addEventListener("close", async () => {
 $("addForm").addEventListener("submit", (ev) => {
   ev.preventDefault();
   busy(ev.submitter, async () => {
-    const names = $("addNames").value.split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean);
+    const names = $("addNames").value.split(/[\s,;]+/).map((s) => s.trim().toLowerCase().replace(/\.$/, "")).filter(Boolean);
+    const user = $("addUser").value.trim(), pass = $("addPass").value;
     const body = {};
-    if ($("addUser").value.trim()) body.username = $("addUser").value.trim();
-    if ($("addPass").value) body.password = $("addPass").value;
     const errors = [];
+    if ((user || pass) && $("addOwn").checked) {
+      // Own login: stored on each host.
+      if (user) body.username = user;
+      if (pass) body.password = pass;
+    } else if (user || pass) {
+      // Default: one login for each domain of these hosts.
+      for (const domain of new Set(names.map(guessDomain))) {
+        try {
+          await api("PUT", "/api/domains/" + encodeURIComponent(domain), pass ? { username: user, password: pass } : { username: user });
+        } catch (e) { errors.push(domain + ": " + e.message); }
+      }
+    }
     for (const hostname of names) {
       try { await api("POST", "/api/hosts", { ...body, hostname }); } catch (e) { errors.push(hostname + ": " + e.message); }
     }
     toast(errors.length ? errors.join("; ") : `Added ${names.length} host(s)`);
-    if (!errors.length) { $("addNames").value = ""; $("addPass").value = ""; }
+    if (!errors.length) { $("addNames").value = ""; $("addUser").value = ""; $("addPass").value = ""; $("addOwn").checked = false; }
     await refresh();
   });
 });
@@ -341,14 +419,25 @@ $("settingsForm").addEventListener("submit", (ev) => {
   ev.preventDefault();
   busy(ev.submitter, async () => {
     const patch = {
-      defaultUsername: $("defUser").value,
       intervalSeconds: Number($("interval").value),
       ipSources: $("sources").value.split(/\s+/).filter(Boolean),
     };
-    if ($("defPass").value) patch.defaultPassword = $("defPass").value;
     renderSettings(await api("PATCH", "/api/settings", patch));
     toast("Settings saved");
     refresh();
+  });
+});
+
+$("domainForm").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  busy(ev.submitter, async () => {
+    const name = $("domName").value.trim().toLowerCase().replace(/\.$/, "");
+    const body = { username: $("domUser").value.trim() };
+    if ($("domPass").value) body.password = $("domPass").value;
+    await api("PUT", "/api/domains/" + encodeURIComponent(name), body);
+    toast("Login saved for " + name + " and its subdomains");
+    $("domName").value = ""; $("domUser").value = ""; $("domPass").value = ""; $("domPassHint").textContent = "";
+    await refresh();
   });
 });
 
