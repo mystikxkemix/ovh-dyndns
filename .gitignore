@@ -1,0 +1,6 @@
+# Local data and builds
+/data/
+/ovh-dyndns
+# Machine-specific notes (this repository is public)
+CLAUDE.local.md
+.DS_Store

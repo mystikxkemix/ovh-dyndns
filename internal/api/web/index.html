@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OVH DynDNS</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<style>
+  :root {
+    --bg: #f5f6f8; --card: #ffffff; --text: #1b1f24; --muted: #667080; --line: #e2e5ea;
+    --accent: #1f5fae; --accent-text: #ffffff;
+    --ok: #1a7f37; --ok-bg: #e6f4ea; --warn: #9a6700; --warn-bg: #fff4d6;
+    --err: #c62828; --err-bg: #fdecea; --off: #667080; --off-bg: #eef0f3;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111418; --card: #1a1e24; --text: #e6e8eb; --muted: #9aa3ae; --line: #2c323a;
+      --accent: #5b9be6; --accent-text: #0d1117;
+      --ok: #4ac26b; --ok-bg: #12301c; --warn: #e3b341; --warn-bg: #3a2e0f;
+      --err: #ff7b72; --err-bg: #3d1614; --off: #9aa3ae; --off-bg: #23282f;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 20px 16px 48px; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+  h1 { font-size: 22px; margin: 0; }
+  h2 { font-size: 16px; margin: 0 0 12px; }
+  a { color: var(--accent); }
+  .muted { color: var(--muted); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+  .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 16px; }
+  .stat .label { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  .stat .value { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; word-break: break-all; }
+  .stat .sub { font-size: 13px; color: var(--muted); }
+  button, .btn { font: inherit; border: 1px solid var(--line); background: var(--card); color: var(--text);
+    border-radius: 7px; padding: 6px 12px; cursor: pointer; }
+  button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+  button.danger { color: var(--err); }
+  button:disabled { opacity: .55; cursor: default; }
+  input, textarea { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line);
+    border-radius: 7px; padding: 7px 9px; width: 100%; }
+  textarea { min-height: 84px; resize: vertical; }
+  label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 10px; }
+  label input, label textarea { margin-top: 4px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0 16px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 9px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; }
+  td.actions { white-space: nowrap; text-align: right; }
+  td.actions button { padding: 4px 9px; font-size: 13px; }
+  .host { font-weight: 600; word-break: break-all; }
+  .msg { font-size: 13px; color: var(--muted); }
+  .badge { display: inline-block; font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; }
+  .s-ok { color: var(--ok); background: var(--ok-bg); }
+  .s-pending { color: var(--warn); background: var(--warn-bg); }
+  .s-error, .s-blocked { color: var(--err); background: var(--err-bg); }
+  .s-disabled { color: var(--off); background: var(--off-bg); }
+  .events { list-style: none; margin: 0; padding: 0; max-height: 280px; overflow: auto; font-size: 13px; }
+  .events li { padding: 5px 0; border-bottom: 1px solid var(--line); }
+  .events .err { color: var(--err); }
+  .empty { padding: 18px 0; text-align: center; color: var(--muted); }
+  #toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: var(--text); color: var(--bg);
+    padding: 8px 14px; border-radius: 8px; font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 90vw; }
+  #toast.show { opacity: 1; }
+  dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--text); width: min(420px, 92vw); }
+  dialog::backdrop { background: rgba(0,0,0,.4); }
+  @media (max-width: 640px) {
+    thead { display: none; }
+    tr { display: block; border-bottom: 1px solid var(--line); padding: 8px 0; }
+    td { display: block; border: 0; padding: 3px 0; }
+    td.actions { text-align: left; padding-top: 6px; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>OVH DynDNS</h1>
+    <div class="row">
+      <span class="muted" id="version"></span>
+      <a href="/openapi.json" target="_blank" rel="noopener">API spec</a>
+      <button class="primary" id="syncBtn">Sync now</button>
+    </div>
+  </header>
+
+  <section class="card stats" id="stats">
+    <div class="stat"><div class="label">Public IP</div><div class="value" id="ip">…</div><div class="sub" id="ipSub"></div></div>
+    <div class="stat"><div class="label">Hosts up to date</div><div class="value" id="okCount">…</div><div class="sub" id="countsSub"></div></div>
+    <div class="stat"><div class="label">Next check</div><div class="value" id="next">…</div><div class="sub" id="intervalSub"></div></div>
+  </section>
+
+  <section class="card">
+    <h2>Hosts</h2>
+    <table>
+      <thead><tr><th>Hostname</th><th>State</th><th>IP at OVH</th><th>Last update</th><th></th></tr></thead>
+      <tbody id="hosts"></tbody>
+    </table>
+  </section>
+
+  <section class="card">
+    <h2>Add hosts</h2>
+    <form id="addForm">
+      <label>Hostnames (one per line or separated by commas)
+        <textarea id="addNames" placeholder="home.example.com&#10;vpn.example.com" required></textarea></label>
+      <div class="grid2">
+        <label>DynHost username (empty: default)<input id="addUser" autocomplete="off"></label>
+        <label>DynHost password (empty: default)<input id="addPass" type="password" autocomplete="new-password"></label>
+      </div>
+      <button class="primary" type="submit">Add</button>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>Settings</h2>
+    <form id="settingsForm">
+      <div class="grid2">
+        <label>Default DynHost username<input id="defUser" autocomplete="off"></label>
+        <label>Default DynHost password <span id="defPassHint"></span>
+          <input id="defPass" type="password" autocomplete="new-password" placeholder="unchanged"></label>
+        <label>Check every (seconds, min 60)<input id="interval" type="number" min="60" max="86400"></label>
+      </div>
+      <label>Public IP sources (one URL per line, tried in order)<textarea id="sources"></textarea></label>
+      <button class="primary" type="submit">Save settings</button>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>Activity</h2>
+    <ul class="events" id="events"></ul>
+  </section>
+</main>
+
+<dialog id="editDlg">
+  <form method="dialog" id="editForm">
+    <h2>Edit host</h2>
+    <label>Hostname<input id="editName" required></label>
+    <label>DynHost username (empty: default)<input id="editUser" autocomplete="off"></label>
+    <label>DynHost password <span class="muted">(empty: keep; "-" to use the default)</span>
+      <input id="editPass" type="password" autocomplete="new-password"></label>
+    <div class="row">
+      <button class="primary" value="save">Save</button>
+      <button value="cancel" formnovalidate>Cancel</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast"></div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+let hostsById = {};
+let editingId = null;
+
+// ---- API ----
+function token() { try { return localStorage.getItem("apiToken") || ""; } catch { return ""; } }
+
+async function api(method, path, body) {
+  const headers = {};
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (token()) headers["Authorization"] = "Bearer " + token();
+  const res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  if (res.status === 401) {
+    const t = prompt("API token (API_TOKEN of the container):");
+    if (t) { try { localStorage.setItem("apiToken", t); } catch {} return api(method, path, body); }
+    throw new Error("token needed");
+  }
+  if (res.status === 204) return null;
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+  return data;
+}
+
+// ---- Formatting ----
+function ago(iso) {
+  if (!iso) return "never";
+  const s = Math.round((Date.now() - new Date(iso)) / 1000);
+  if (s < 60) return s + "s ago";
+  if (s < 3600) return Math.round(s / 60) + " min ago";
+  if (s < 86400) return Math.round(s / 3600) + " h ago";
+  return Math.round(s / 86400) + " d ago";
+}
+function inTime(iso) {
+  if (!iso) return "–";
+  const s = Math.round((new Date(iso) - Date.now()) / 1000);
+  if (s <= 0) return "now";
+  return s < 60 ? "in " + s + "s" : "in " + Math.round(s / 60) + " min";
+}
+function el(tag, attrs, ...children) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k.startsWith("on")) e.addEventListener(k.slice(2), v); else e.setAttribute(k, v);
+  }
+  for (const c of children) if (c != null) e.append(c);
+  return e;
+}
+function toast(text) {
+  const t = $("toast"); t.textContent = text; t.classList.add("show");
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => t.classList.remove("show"), 3500);
+}
+
+// ---- Rendering ----
+let lastStatus = null;
+function renderStatus(s) {
+  lastStatus = s;
+  $("version").textContent = "v" + s.version;
+  $("ip").textContent = s.publicIp || "unknown";
+  $("ipSub").textContent = s.publicIpError ? "Last check failed: " + s.publicIpError
+    : (s.publicIpAt ? "checked " + ago(s.publicIpAt) + (s.publicIpChangeAt ? ", changed " + ago(s.publicIpChangeAt) : "") : "");
+  const h = s.hosts, active = h.total - h.disabled;
+  $("okCount").textContent = h.ok + " / " + active;
+  const parts = [];
+  if (h.pending) parts.push(h.pending + " pending");
+  if (h.error) parts.push(h.error + " error");
+  if (h.blocked) parts.push(h.blocked + " blocked");
+  if (h.disabled) parts.push(h.disabled + " disabled");
+  $("countsSub").textContent = parts.join(", ");
+  $("intervalSub").textContent = "every " + Math.round(s.intervalSeconds / 60) + " min";
+  tickNext();
+}
+function tickNext() { if (lastStatus) $("next").textContent = inTime(lastStatus.nextSyncAt); }
+
+function renderHosts(hosts) {
+  hostsById = {};
+  const body = $("hosts"); body.replaceChildren();
+  if (!hosts.length) {
+    body.append(el("tr", {}, el("td", { colspan: "5", class: "empty" }, "No host yet. Add your DynHost records below.")));
+    return;
+  }
+  hosts.sort((a, b) => a.hostname.localeCompare(b.hostname));
+  for (const h of hosts) {
+    hostsById[h.id] = h;
+    const login = h.username ? (h.usesDefaultUsername ? "default login" : h.username) : "no login set";
+    body.append(el("tr", {},
+      el("td", {}, el("div", { class: "host" }, h.hostname), el("div", { class: "msg" }, login + (h.hasPassword ? "" : ", no password"))),
+      el("td", {}, el("span", { class: "badge s-" + h.state }, h.state),
+        h.lastMessage && h.state !== "ok" ? el("div", { class: "msg" }, h.lastMessage) : null),
+      el("td", {}, h.lastIp || "–"),
+      el("td", {}, ago(h.lastSyncAt), h.lastResult ? el("div", { class: "msg" }, h.lastResult) : null),
+      el("td", { class: "actions" },
+        el("button", { onclick: () => syncHost(h.id), title: "Send an update now" }, "Sync"), " ",
+        el("button", { onclick: () => openEdit(h.id) }, "Edit"), " ",
+        el("button", { onclick: () => toggle(h.id) }, h.enabled ? "Disable" : "Enable"), " ",
+        el("button", { class: "danger", onclick: () => removeHost(h.id) }, "Delete"))));
+  }
+}
+
+function renderSettings(s) {
+  $("defUser").value = s.defaultUsername;
+  $("defPassHint").textContent = s.hasDefaultPassword ? "(set)" : "(not set)";
+  $("defPass").value = "";
+  $("interval").value = s.intervalSeconds;
+  $("sources").value = s.ipSources.join("\n");
+}
+
+function renderEvents(events) {
+  const ul = $("events"); ul.replaceChildren();
+  if (!events.length) { ul.append(el("li", { class: "muted" }, "Nothing yet.")); return; }
+  for (const e of events) {
+    ul.append(el("li", { class: e.level === "error" ? "err" : "" },
+      el("span", { class: "muted" }, new Date(e.time).toLocaleString() + " "),
+      e.hostname ? el("strong", {}, e.hostname + ": ") : null, e.message));
+  }
+}
+
+async function refresh(all) {
+  try {
+    const [status, hosts, events] = await Promise.all([api("GET", "/api/status"), api("GET", "/api/hosts"), api("GET", "/api/events?limit=50")]);
+    renderStatus(status); renderHosts(hosts); renderEvents(events);
+    if (all) renderSettings(await api("GET", "/api/settings"));
+  } catch (e) { toast(e.message); }
+}
+
+// ---- Actions ----
+async function busy(btn, fn) {
+  btn.disabled = true;
+  try { await fn(); } catch (e) { toast(e.message); } finally { btn.disabled = false; }
+}
+function summary(report) {
+  if (report.error) return report.error;
+  const n = (a) => report.hosts.filter((h) => h.action === a).length;
+  const failed = report.hosts.filter((h) => h.action === "failed");
+  let text = `IP ${report.publicIp}: ${n("updated")} updated, ${n("unchanged")} unchanged`;
+  if (failed.length) text += `, ${failed.length} failed (${failed[0].hostname}: ${failed[0].message})`;
+  return text;
+}
+$("syncBtn").addEventListener("click", (ev) => busy(ev.target, async () => {
+  const force = ev.shiftKey; // Shift+click sends every host again.
+  toast(summary(await api("POST", "/api/sync", { force }))); await refresh();
+}));
+async function syncHost(id) {
+  try { toast(summary(await api("POST", `/api/hosts/${id}/sync`))); } catch (e) { toast(e.message); }
+  refresh();
+}
+async function toggle(id) {
+  try { await api("PATCH", `/api/hosts/${id}`, { enabled: !hostsById[id].enabled }); } catch (e) { toast(e.message); }
+  refresh();
+}
+async function removeHost(id) {
+  if (!confirm(`Remove ${hostsById[id].hostname} from the list? The OVH record is not changed.`)) return;
+  try { await api("DELETE", `/api/hosts/${id}`); } catch (e) { toast(e.message); }
+  refresh();
+}
+function openEdit(id) {
+  const h = hostsById[id]; editingId = id;
+  $("editName").value = h.hostname;
+  $("editUser").value = h.usesDefaultUsername ? "" : h.username;
+  $("editPass").value = "";
+  $("editDlg").showModal();
+}
+$("editDlg").addEventListener("close", async () => {
+  if ($("editDlg").returnValue !== "save" || !editingId) return;
+  const patch = { hostname: $("editName").value, username: $("editUser").value };
+  const pass = $("editPass").value;
+  if (pass === "-") patch.password = ""; else if (pass) patch.password = pass;
+  try { await api("PATCH", `/api/hosts/${editingId}`, patch); toast("Saved"); } catch (e) { toast(e.message); }
+  refresh();
+});
+
+$("addForm").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  busy(ev.submitter, async () => {
+    const names = $("addNames").value.split(/[\s,;]+/).map((s) => s.trim()).filter(Boolean);
+    const body = {};
+    if ($("addUser").value.trim()) body.username = $("addUser").value.trim();
+    if ($("addPass").value) body.password = $("addPass").value;
+    const errors = [];
+    for (const hostname of names) {
+      try { await api("POST", "/api/hosts", { ...body, hostname }); } catch (e) { errors.push(hostname + ": " + e.message); }
+    }
+    toast(errors.length ? errors.join("; ") : `Added ${names.length} host(s)`);
+    if (!errors.length) { $("addNames").value = ""; $("addPass").value = ""; }
+    await refresh();
+  });
+});
+
+$("settingsForm").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  busy(ev.submitter, async () => {
+    const patch = {
+      defaultUsername: $("defUser").value,
+      intervalSeconds: Number($("interval").value),
+      ipSources: $("sources").value.split(/\s+/).filter(Boolean),
+    };
+    if ($("defPass").value) patch.defaultPassword = $("defPass").value;
+    renderSettings(await api("PATCH", "/api/settings", patch));
+    toast("Settings saved");
+    refresh();
+  });
+});
+
+refresh(true);
+setInterval(refresh, 15000);
+setInterval(tickNext, 1000);
+</script>
+</body>
+</html>

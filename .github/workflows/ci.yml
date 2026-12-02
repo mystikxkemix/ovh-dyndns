@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Go tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          # Keep in sync with go.mod and the Dockerfile.
+          go-version: "1.27"
+      - name: Check formatting
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "Run gofmt -w on:"; echo "$unformatted"; exit 1
+          fi
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...
+
+  # Publishes ghcr.io/<owner>/ovh-dyndns after the tests pass on master.
+  # The package is public, so ZimaOS pulls it without a login.
+  image:
+    name: Publish image
+    needs: [test]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # full history: the version counts the merges into master
+      # Version 2.<commits on the first-parent line of master>: +1 per merged PR
+      # (or direct push). A re-run of the same commit gets the same version.
+      - id: version
+        run: echo "version=2.$(git rev-list --count --first-parent HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/ovh-dyndns
+          tags: |
+            type=raw,value=${{ steps.version.outputs.version }},priority=1000
+            type=raw,value=latest
+            type=sha,format=short
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          build-args: VERSION=${{ steps.version.outputs.version }}
+          labels: ${{ steps.meta.outputs.labels }}
+          # No build provenance: it embeds the GitHub push event (commit emails and
+          # messages), which anyone could read since the package is public.
+          provenance: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
