@@ -160,12 +160,12 @@ func (s *Syncer) Sync(ctx context.Context, onlyID string, force bool) Report {
 		if onlyID != "" && h.ID != onlyID {
 			continue
 		}
-		report.Hosts = append(report.Hosts, s.syncHost(ctx, snap.Settings, h, ip, force || onlyID != ""))
+		report.Hosts = append(report.Hosts, s.syncHost(ctx, snap, h, ip, force || onlyID != ""))
 	}
 	return report
 }
 
-func (s *Syncer) syncHost(ctx context.Context, st store.Settings, h store.Host, ip string, force bool) HostOutcome {
+func (s *Syncer) syncHost(ctx context.Context, d store.Data, h store.Host, ip string, force bool) HostOutcome {
 	out := HostOutcome{ID: h.ID, Hostname: h.Hostname}
 	switch {
 	case !h.Enabled:
@@ -179,14 +179,15 @@ func (s *Syncer) syncHost(ctx context.Context, st store.Settings, h store.Host, 
 		return out
 	}
 
-	user, pass := h.Username, h.Password
-	if user == "" {
-		user = st.DefaultUsername
+	user, pass, source, _ := d.Login(h)
+	var res ovh.Result
+	if source == store.LoginNone {
+		// Never send an incomplete login: OVH would count it as a failed auth.
+		res = ovh.Result{Code: "nologin", Permanent: true,
+			Message: "no DynHost login: add one for its domain, or give the host its own"}
+	} else {
+		res = s.updater.Update(ctx, h.Hostname, ip, user, pass)
 	}
-	if pass == "" {
-		pass = st.DefaultPassword
-	}
-	res := s.updater.Update(ctx, h.Hostname, ip, user, pass)
 	now := time.Now().UTC()
 	_, err := s.store.UpdateHost(h.ID, func(x *store.Host) error {
 		x.LastResult, x.LastMessage, x.LastSyncAt = res.Code, res.Message, &now

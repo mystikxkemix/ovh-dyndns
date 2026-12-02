@@ -4,31 +4,72 @@
     "title": "OVH DynDNS",
     "version": "dev",
     "summary": "Keeps OVH DynHost records pointed to the public IPv4 of this network.",
-    "description": "The service checks the public IPv4 address every `intervalSeconds` (default 300). When it changes, it sends a DynDNS update to OVH for each enabled host. A host that already has the current IP is not sent again, so OVH does not flag it for abuse.\n\nTypical flows:\n- Health check: `GET /api/status`. All hosts are fine when `hosts.ok == hosts.total - hosts.disabled`.\n- Add records: `PATCH /api/settings` with `defaultUsername` and `defaultPassword` once, then `POST /api/hosts` with only `hostname` for each record.\n- Force a refresh: `POST /api/sync` with `{\"force\": true}`.\n- Find out why a host fails: `GET /api/hosts` (see `state` and `lastMessage`), then `GET /api/events`.\n\nPasswords are write-only: they are never returned. All times are RFC 3339 in UTC."
+    "description": "The service checks the public IPv4 address every `intervalSeconds` (default 300). When it changes, it sends a DynDNS update to OVH for each enabled host. A host that already has the current IP is not sent again, so OVH does not flag it for abuse.\n\nLogins: by default a host uses the login of its domain. A domain login (`PUT /api/domains/{name}`) covers the domain itself and all its subdomains, the way OVH creates DynHost logins (one per zone). When several domains match, the most specific one wins. A host can also have its own `username`/`password`, which win over the domain login field by field. A host with no complete login is never sent to OVH: it is `blocked` with `lastResult: nologin`.\n\nTypical flows:\n- Health check: `GET /api/status`. All hosts are fine when `hosts.ok == hosts.total - hosts.disabled`.\n- Add records: `PUT /api/domains/example.com` with `username` and `password` once, then `POST /api/hosts` with only `hostname` for each record (`example.com`, `vpn.example.com`, ...).\n- Force a refresh: `POST /api/sync` with `{\"force\": true}`.\n- Find out why a host fails: `GET /api/hosts` (see `state`, `loginSource` and `lastMessage`), then `GET /api/events`.\n\nPasswords are write-only: they are never returned. All times are RFC 3339 in UTC."
   },
-  "servers": [{ "url": "http://localhost:8080" }],
-  "security": [{ "bearer": [] }],
+  "servers": [
+    {
+      "url": "http://localhost:8080"
+    }
+  ],
+  "security": [
+    {
+      "bearer": []
+    }
+  ],
   "tags": [
-    { "name": "status", "description": "Public IP and overall health" },
-    { "name": "hosts", "description": "DynHost records to keep up to date" },
-    { "name": "settings", "description": "Check interval, default DynHost login, IP sources" },
-    { "name": "sync", "description": "Run a sync now" }
+    {
+      "name": "status",
+      "description": "Public IP and overall health"
+    },
+    {
+      "name": "domains",
+      "description": "DynHost logins shared by a domain and its subdomains"
+    },
+    {
+      "name": "hosts",
+      "description": "DynHost records to keep up to date"
+    },
+    {
+      "name": "sync",
+      "description": "Run a sync now"
+    },
+    {
+      "name": "settings",
+      "description": "Check interval and public IP sources"
+    }
   ],
   "paths": {
     "/healthz": {
       "get": {
         "operationId": "health",
-        "tags": ["status"],
+        "tags": [
+          "status"
+        ],
         "summary": "Liveness check (no authentication)",
         "security": [],
         "responses": {
           "200": {
             "description": "The service runs",
-            "content": { "application/json": { "schema": {
-              "type": "object",
-              "properties": { "status": { "type": "string", "const": "ok" }, "version": { "type": "string" } },
-              "required": ["status", "version"]
-            } } }
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "const": "ok"
+                    },
+                    "version": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "version"
+                  ]
+                }
+              }
+            }
           }
         }
       }
@@ -36,158 +77,502 @@
     "/api/status": {
       "get": {
         "operationId": "getStatus",
-        "tags": ["status"],
+        "tags": [
+          "status"
+        ],
         "summary": "Current public IP, next sync time and host counts by state",
         "responses": {
-          "200": { "description": "Status", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Status" } } } },
-          "401": { "$ref": "#/components/responses/Unauthorized" }
+          "200": {
+            "description": "Status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Status"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/domains": {
+      "get": {
+        "operationId": "listDomains",
+        "tags": [
+          "domains"
+        ],
+        "summary": "List the domain logins",
+        "responses": {
+          "200": {
+            "description": "Domains",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Domain"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/api/domains/{name}": {
+      "parameters": [
+        {
+          "name": "name",
+          "in": "path",
+          "required": true,
+          "description": "Domain name, e.g. example.com. Covers example.com and *.example.com",
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "put": {
+        "operationId": "putDomain",
+        "tags": [
+          "domains"
+        ],
+        "summary": "Create or change the login of a domain",
+        "description": "Creating a domain needs `username` and `password`. On an existing domain, only the fields sent are changed, and an empty `password` keeps the current one. The hosts that use this login are unblocked and sent again at the next sync, which starts a few seconds later.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DomainInput"
+              },
+              "example": {
+                "username": "example.com-home",
+                "password": "secret"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Domain"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Domain"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteDomain",
+        "tags": [
+          "domains"
+        ],
+        "summary": "Remove a domain login",
+        "description": "Hosts that used it fall back to a shorter domain that covers them, or become `blocked` (`nologin`) at the next sync.",
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "No such domain",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
         }
       }
     },
     "/api/hosts": {
       "get": {
         "operationId": "listHosts",
-        "tags": ["hosts"],
+        "tags": [
+          "hosts"
+        ],
         "summary": "List all DynHost records with their last sync result",
         "responses": {
-          "200": { "description": "Hosts", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Host" } } } } },
-          "401": { "$ref": "#/components/responses/Unauthorized" }
+          "200": {
+            "description": "Hosts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Host"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
         }
       },
       "post": {
         "operationId": "createHost",
-        "tags": ["hosts"],
+        "tags": [
+          "hosts"
+        ],
         "summary": "Add a DynHost record",
-        "description": "The record must already exist as a DynHost entry in the OVH zone. Leave `username` and `password` out to use the default login from the settings. A sync starts a few seconds later.",
+        "description": "The record must already exist as a DynHost entry in the OVH zone. Leave `username` and `password` out to use the login of the host's domain (see `putDomain`). A sync starts a few seconds later.",
         "requestBody": {
           "required": true,
-          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/HostCreate" },
-            "example": { "hostname": "home.example.com" } } }
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HostCreate"
+              },
+              "example": {
+                "hostname": "home.example.com"
+              }
+            }
+          }
         },
         "responses": {
-          "201": { "description": "Created", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Host" } } } },
-          "400": { "$ref": "#/components/responses/BadRequest" },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "409": { "description": "The hostname is already in the list", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Host"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "409": {
+            "description": "The hostname is already in the list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
         }
       }
     },
     "/api/hosts/{id}": {
-      "parameters": [{ "$ref": "#/components/parameters/HostId" }],
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/HostId"
+        }
+      ],
       "get": {
         "operationId": "getHost",
-        "tags": ["hosts"],
+        "tags": [
+          "hosts"
+        ],
         "summary": "Get one host",
         "responses": {
-          "200": { "description": "Host", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Host" } } } },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "404": { "$ref": "#/components/responses/NotFound" }
+          "200": {
+            "description": "Host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Host"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
         }
       },
       "patch": {
         "operationId": "updateHost",
-        "tags": ["hosts"],
+        "tags": [
+          "hosts"
+        ],
         "summary": "Change a host",
-        "description": "Only the fields sent are changed. Send an empty string for `username` or `password` to go back to the default login. Any change clears the last result and unblocks the host, so the next sync sends an update.",
+        "description": "Only the fields sent are changed. Send an empty string for `username` or `password` to use the domain login again. Any change clears the last result and unblocks the host, so the next sync sends an update.",
         "requestBody": {
           "required": true,
-          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/HostUpdate" },
-            "example": { "enabled": false } } }
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HostUpdate"
+              },
+              "example": {
+                "enabled": false
+              }
+            }
+          }
         },
         "responses": {
-          "200": { "description": "Updated host", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Host" } } } },
-          "400": { "$ref": "#/components/responses/BadRequest" },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "404": { "$ref": "#/components/responses/NotFound" },
-          "409": { "description": "Another host has this hostname", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+          "200": {
+            "description": "Updated host",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Host"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Another host has this hostname",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
         }
       },
       "delete": {
         "operationId": "deleteHost",
-        "tags": ["hosts"],
+        "tags": [
+          "hosts"
+        ],
         "summary": "Remove a host from the list (the OVH record is not changed)",
         "responses": {
-          "204": { "description": "Deleted" },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "404": { "$ref": "#/components/responses/NotFound" }
+          "204": {
+            "description": "Deleted"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
         }
       }
     },
     "/api/hosts/{id}/sync": {
-      "parameters": [{ "$ref": "#/components/parameters/HostId" }],
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/HostId"
+        }
+      ],
       "post": {
         "operationId": "syncHost",
-        "tags": ["sync"],
+        "tags": [
+          "sync"
+        ],
         "summary": "Send an update for this host now",
         "description": "Always sends the update, even when the IP did not change or the host is blocked. Waits for OVH's answer.",
         "responses": {
-          "200": { "description": "What happened", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SyncReport" } } } },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "404": { "$ref": "#/components/responses/NotFound" }
+          "200": {
+            "description": "What happened",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncReport"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
         }
       }
     },
     "/api/sync": {
       "post": {
         "operationId": "syncAll",
-        "tags": ["sync"],
+        "tags": [
+          "sync"
+        ],
         "summary": "Check the public IP and update the hosts now",
         "description": "Without `force`, only hosts whose IP is out of date (or whose last update failed with a temporary error) are sent. With `force: true`, every enabled host is sent, blocked ones included. Waits for the whole run.",
         "requestBody": {
           "required": false,
-          "content": { "application/json": { "schema": {
-            "type": "object",
-            "properties": { "force": { "type": "boolean", "default": false } },
-            "additionalProperties": false
-          } } }
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "force": {
+                    "type": "boolean",
+                    "default": false
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
         },
         "responses": {
-          "200": { "description": "What happened", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SyncReport" } } } },
-          "400": { "$ref": "#/components/responses/BadRequest" },
-          "401": { "$ref": "#/components/responses/Unauthorized" }
+          "200": {
+            "description": "What happened",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncReport"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
         }
       }
     },
     "/api/settings": {
       "get": {
         "operationId": "getSettings",
-        "tags": ["settings"],
+        "tags": [
+          "settings"
+        ],
         "summary": "Read the settings",
         "responses": {
-          "200": { "description": "Settings", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Settings" } } } },
-          "401": { "$ref": "#/components/responses/Unauthorized" }
+          "200": {
+            "description": "Settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Settings"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
         }
       },
       "patch": {
         "operationId": "updateSettings",
-        "tags": ["settings"],
+        "tags": [
+          "settings"
+        ],
         "summary": "Change the settings",
-        "description": "Only the fields sent are changed. A new default login clears the status of the hosts that use it, so they are sent again.",
+        "description": "Only the fields sent are changed.",
         "requestBody": {
           "required": true,
-          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SettingsUpdate" },
-            "example": { "defaultUsername": "example.com-home", "defaultPassword": "secret" } } }
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettingsUpdate"
+              },
+              "example": {
+                "intervalSeconds": 600
+              }
+            }
+          }
         },
         "responses": {
-          "200": { "description": "New settings", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Settings" } } } },
-          "400": { "$ref": "#/components/responses/BadRequest" },
-          "401": { "$ref": "#/components/responses/Unauthorized" }
+          "200": {
+            "description": "New settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Settings"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
         }
       }
     },
     "/api/events": {
       "get": {
         "operationId": "listEvents",
-        "tags": ["status"],
+        "tags": [
+          "status"
+        ],
         "summary": "Activity log, newest first (kept in memory, cleared on restart)",
-        "parameters": [{
-          "name": "limit", "in": "query", "required": false,
-          "schema": { "type": "integer", "minimum": 1, "maximum": 200, "default": 50 }
-        }],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          }
+        ],
         "responses": {
-          "200": { "description": "Events", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Event" } } } } },
-          "400": { "$ref": "#/components/responses/BadRequest" },
-          "401": { "$ref": "#/components/responses/Unauthorized" }
+          "200": {
+            "description": "Events",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Event"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
         }
       }
     }
@@ -201,144 +586,462 @@
       }
     },
     "parameters": {
-      "HostId": { "name": "id", "in": "path", "required": true, "description": "Host id from listHosts", "schema": { "type": "string" } }
+      "HostId": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "description": "Host id from listHosts",
+        "schema": {
+          "type": "string"
+        }
+      }
     },
     "responses": {
-      "BadRequest": { "description": "Invalid input", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-      "Unauthorized": { "description": "Missing or wrong bearer token", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-      "NotFound": { "description": "No host with this id", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+      "BadRequest": {
+        "description": "Invalid input",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "Missing or wrong bearer token",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "No host with this id",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      }
     },
     "schemas": {
       "Error": {
         "type": "object",
-        "properties": { "error": { "type": "string" } },
-        "required": ["error"]
+        "properties": {
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "error"
+        ]
       },
       "Status": {
         "type": "object",
         "properties": {
-          "version": { "type": "string" },
-          "publicIp": { "type": "string", "description": "Last public IPv4 found, empty before the first check" },
-          "publicIpSource": { "type": "string", "description": "URL that gave publicIp" },
-          "publicIpAt": { "type": ["string", "null"], "format": "date-time", "description": "Last successful IP check" },
-          "publicIpChangeAt": { "type": ["string", "null"], "format": "date-time", "description": "When the public IP last changed" },
-          "publicIpError": { "type": "string", "description": "Error of the last IP check, empty when it worked" },
-          "intervalSeconds": { "type": "integer" },
-          "nextSyncAt": { "type": ["string", "null"], "format": "date-time" },
+          "version": {
+            "type": "string"
+          },
+          "publicIp": {
+            "type": "string",
+            "description": "Last public IPv4 found, empty before the first check"
+          },
+          "publicIpSource": {
+            "type": "string",
+            "description": "URL that gave publicIp"
+          },
+          "publicIpAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Last successful IP check"
+          },
+          "publicIpChangeAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the public IP last changed"
+          },
+          "publicIpError": {
+            "type": "string",
+            "description": "Error of the last IP check, empty when it worked"
+          },
+          "intervalSeconds": {
+            "type": "integer"
+          },
+          "nextSyncAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
           "hosts": {
             "type": "object",
             "description": "Number of hosts in each state",
             "properties": {
-              "total": { "type": "integer" },
-              "ok": { "type": "integer" },
-              "pending": { "type": "integer" },
-              "error": { "type": "integer" },
-              "blocked": { "type": "integer" },
-              "disabled": { "type": "integer" }
+              "total": {
+                "type": "integer"
+              },
+              "ok": {
+                "type": "integer"
+              },
+              "pending": {
+                "type": "integer"
+              },
+              "error": {
+                "type": "integer"
+              },
+              "blocked": {
+                "type": "integer"
+              },
+              "disabled": {
+                "type": "integer"
+              }
             },
-            "required": ["total", "ok", "pending", "error", "blocked", "disabled"]
+            "required": [
+              "total",
+              "ok",
+              "pending",
+              "error",
+              "blocked",
+              "disabled"
+            ]
           }
         },
-        "required": ["version", "publicIp", "publicIpSource", "publicIpAt", "publicIpChangeAt", "publicIpError", "intervalSeconds", "nextSyncAt", "hosts"]
+        "required": [
+          "version",
+          "publicIp",
+          "publicIpSource",
+          "publicIpAt",
+          "publicIpChangeAt",
+          "publicIpError",
+          "intervalSeconds",
+          "nextSyncAt",
+          "hosts"
+        ]
       },
       "HostState": {
         "type": "string",
-        "enum": ["ok", "pending", "error", "blocked", "disabled"],
-        "description": "ok: OVH has the current IP. pending: not sent yet or the IP changed since. error: the last update failed and will be retried. blocked: the last update failed in a way a retry cannot fix (bad login, unknown record); fix the host, then sync it. disabled: skipped."
+        "enum": [
+          "ok",
+          "pending",
+          "error",
+          "blocked",
+          "disabled"
+        ],
+        "description": "ok: OVH has the current IP. pending: not sent yet or the IP changed since. error: the last update failed and will be retried. blocked: the last update failed in a way a retry cannot fix (bad login, unknown record, no login at all); fix the host, then sync it. disabled: skipped."
       },
       "Host": {
         "type": "object",
         "properties": {
-          "id": { "type": "string" },
-          "hostname": { "type": "string", "examples": ["home.example.com"] },
-          "username": { "type": "string", "description": "DynHost login used (the default one when usesDefaultUsername)" },
-          "usesDefaultUsername": { "type": "boolean" },
-          "hasPassword": { "type": "boolean", "description": "A password is available (own or default)" },
-          "usesDefaultPassword": { "type": "boolean" },
-          "enabled": { "type": "boolean" },
-          "state": { "$ref": "#/components/schemas/HostState" },
-          "lastIp": { "type": "string", "description": "IP that OVH last accepted" },
-          "lastResult": { "type": "string", "description": "First word of OVH's last answer: good, nochg, badauth, nohost, notfqdn, abuse, 911, dnserr, or error (network)" },
-          "lastMessage": { "type": "string" },
-          "lastSyncAt": { "type": ["string", "null"], "format": "date-time" },
-          "lastChangeAt": { "type": ["string", "null"], "format": "date-time", "description": "When OVH last accepted a new IP" },
-          "blocked": { "type": "boolean" }
+          "id": {
+            "type": "string"
+          },
+          "hostname": {
+            "type": "string",
+            "examples": [
+              "home.example.com"
+            ]
+          },
+          "username": {
+            "type": "string",
+            "description": "DynHost login in use: the host's own or its domain's"
+          },
+          "loginSource": {
+            "type": "string",
+            "enum": [
+              "host",
+              "domain",
+              "none"
+            ],
+            "description": "host: own username and password. domain: at least one field comes from the domain login. none: no complete login, the host is not sent."
+          },
+          "domain": {
+            "type": "string",
+            "description": "Domain login that covers this host (most specific match), empty when none"
+          },
+          "ownUsername": {
+            "type": "boolean",
+            "description": "The host has its own username"
+          },
+          "ownPassword": {
+            "type": "boolean",
+            "description": "The host has its own password"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "state": {
+            "$ref": "#/components/schemas/HostState"
+          },
+          "lastIp": {
+            "type": "string",
+            "description": "IP that OVH last accepted"
+          },
+          "lastResult": {
+            "type": "string",
+            "description": "First word of OVH's last answer: good, nochg, badauth, nohost, notfqdn, abuse, 911, dnserr, or error (network)"
+          },
+          "lastMessage": {
+            "type": "string"
+          },
+          "lastSyncAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "lastChangeAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When OVH last accepted a new IP"
+          },
+          "blocked": {
+            "type": "boolean"
+          }
         },
-        "required": ["id", "hostname", "username", "usesDefaultUsername", "hasPassword", "usesDefaultPassword", "enabled", "state", "lastIp", "lastResult", "lastMessage", "lastSyncAt", "lastChangeAt", "blocked"]
+        "required": [
+          "id",
+          "hostname",
+          "username",
+          "loginSource",
+          "domain",
+          "ownUsername",
+          "ownPassword",
+          "enabled",
+          "state",
+          "lastIp",
+          "lastResult",
+          "lastMessage",
+          "lastSyncAt",
+          "lastChangeAt",
+          "blocked"
+        ]
       },
       "HostCreate": {
         "type": "object",
         "properties": {
-          "hostname": { "type": "string", "description": "Full domain name of the DynHost record" },
-          "username": { "type": "string", "description": "DynHost login; leave out to use the default" },
-          "password": { "type": "string", "writeOnly": true, "description": "DynHost password; leave out to use the default" },
-          "enabled": { "type": "boolean", "default": true }
+          "hostname": {
+            "type": "string",
+            "description": "Full domain name of the DynHost record"
+          },
+          "username": {
+            "type": "string",
+            "description": "Own DynHost login; leave out to use the domain login"
+          },
+          "password": {
+            "type": "string",
+            "writeOnly": true,
+            "description": "Own DynHost password; leave out to use the domain login"
+          },
+          "enabled": {
+            "type": "boolean",
+            "default": true
+          }
         },
-        "required": ["hostname"],
+        "required": [
+          "hostname"
+        ],
         "additionalProperties": false
       },
       "HostUpdate": {
         "type": "object",
         "properties": {
-          "hostname": { "type": "string" },
-          "username": { "type": "string", "description": "Empty string: use the default" },
-          "password": { "type": "string", "writeOnly": true, "description": "Empty string: use the default" },
-          "enabled": { "type": "boolean" }
+          "hostname": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string",
+            "description": "Empty string: use the domain login"
+          },
+          "password": {
+            "type": "string",
+            "writeOnly": true,
+            "description": "Empty string: use the domain login"
+          },
+          "enabled": {
+            "type": "boolean"
+          }
         },
         "additionalProperties": false
       },
       "Settings": {
         "type": "object",
         "properties": {
-          "intervalSeconds": { "type": "integer", "minimum": 60, "maximum": 86400 },
-          "defaultUsername": { "type": "string" },
-          "hasDefaultPassword": { "type": "boolean" },
-          "ipSources": { "type": "array", "items": { "type": "string", "format": "uri" }, "description": "Tried in order; each must answer with the IPv4 as plain text" }
+          "intervalSeconds": {
+            "type": "integer",
+            "minimum": 60,
+            "maximum": 86400
+          },
+          "ipSources": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uri"
+            },
+            "description": "Tried in order; each must answer with the IPv4 as plain text"
+          }
         },
-        "required": ["intervalSeconds", "defaultUsername", "hasDefaultPassword", "ipSources"]
+        "required": [
+          "intervalSeconds",
+          "ipSources"
+        ]
       },
       "SettingsUpdate": {
         "type": "object",
         "properties": {
-          "intervalSeconds": { "type": "integer", "minimum": 60, "maximum": 86400 },
-          "defaultUsername": { "type": "string" },
-          "defaultPassword": { "type": "string", "writeOnly": true },
-          "ipSources": { "type": "array", "items": { "type": "string", "format": "uri" }, "description": "Empty array: back to the built-in list" }
+          "intervalSeconds": {
+            "type": "integer",
+            "minimum": 60,
+            "maximum": 86400
+          },
+          "ipSources": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uri"
+            },
+            "description": "Empty array: back to the built-in list"
+          }
         },
         "additionalProperties": false
       },
       "SyncReport": {
         "type": "object",
         "properties": {
-          "startedAt": { "type": "string", "format": "date-time" },
-          "publicIp": { "type": "string" },
-          "error": { "type": "string", "description": "Set when the public IP could not be found; no host was sent then" },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "publicIp": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string",
+            "description": "Set when the public IP could not be found; no host was sent then"
+          },
           "hosts": {
             "type": "array",
             "items": {
               "type": "object",
               "properties": {
-                "id": { "type": "string" },
-                "hostname": { "type": "string" },
-                "action": { "type": "string", "enum": ["updated", "unchanged", "skipped", "failed"] },
-                "result": { "type": "string" },
-                "message": { "type": "string" }
+                "id": {
+                  "type": "string"
+                },
+                "hostname": {
+                  "type": "string"
+                },
+                "action": {
+                  "type": "string",
+                  "enum": [
+                    "updated",
+                    "unchanged",
+                    "skipped",
+                    "failed"
+                  ]
+                },
+                "result": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
               },
-              "required": ["id", "hostname", "action"]
+              "required": [
+                "id",
+                "hostname",
+                "action"
+              ]
             }
           }
         },
-        "required": ["startedAt", "publicIp", "hosts"]
+        "required": [
+          "startedAt",
+          "publicIp",
+          "hosts"
+        ]
       },
       "Event": {
         "type": "object",
         "properties": {
-          "time": { "type": "string", "format": "date-time" },
-          "level": { "type": "string", "enum": ["info", "error"] },
-          "hostname": { "type": "string" },
-          "message": { "type": "string" }
+          "time": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "info",
+              "error"
+            ]
+          },
+          "hostname": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
         },
-        "required": ["time", "level", "message"]
+        "required": [
+          "time",
+          "level",
+          "message"
+        ]
+      },
+      "Domain": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "examples": [
+              "example.com"
+            ]
+          },
+          "username": {
+            "type": "string"
+          },
+          "hasPassword": {
+            "type": "boolean"
+          },
+          "hosts": {
+            "type": "integer",
+            "description": "Number of hosts that use this login"
+          }
+        },
+        "required": [
+          "name",
+          "username",
+          "hasPassword",
+          "hosts"
+        ]
+      },
+      "DomainInput": {
+        "type": "object",
+        "properties": {
+          "username": {
+            "type": "string",
+            "description": "DynHost login (OVH Control Panel, DynHost, Manage access)"
+          },
+          "password": {
+            "type": "string",
+            "writeOnly": true,
+            "description": "Empty or absent on an existing domain: keep the current password"
+          }
+        },
+        "additionalProperties": false
       }
     }
   }

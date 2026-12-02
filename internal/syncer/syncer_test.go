@@ -43,7 +43,7 @@ func setup(t *testing.T, hosts ...store.Host) (*Syncer, *store.Store, *fakeIP, *
 		t.Fatal(err)
 	}
 	err = st.Update(func(d *store.Data) error {
-		d.Settings.DefaultUsername, d.Settings.DefaultPassword = "zone-user", "zone-pass"
+		d.Domains = []store.Domain{{Name: "example.com", Username: "zone-user", Password: "zone-pass"}}
 		d.Hosts = hosts
 		return nil
 	})
@@ -67,7 +67,7 @@ func TestSyncSendsOnlyWhenIPChanges(t *testing.T) {
 		t.Fatalf("first sync: report %+v, calls %+v", r, o.calls)
 	}
 	if o.calls[0] != (call{"a.example.com", "203.0.113.7", "zone-user", "zone-pass"}) {
-		t.Errorf("default login not used: %+v", o.calls[0])
+		t.Errorf("domain login not used: %+v", o.calls[0])
 	}
 	if o.calls[1].user != "own" || o.calls[1].pass != "secret" {
 		t.Errorf("own login not used: %+v", o.calls[1])
@@ -135,5 +135,16 @@ func TestIPLookupFailureSendsNothing(t *testing.T) {
 	}
 	if ev := s.Events(10); len(ev) != 1 || ev[0].Level != "error" {
 		t.Errorf("events = %+v", ev)
+	}
+}
+
+func TestHostWithoutLoginIsNotSent(t *testing.T) {
+	s, st, _, o := setup(t, store.Host{ID: "a", Hostname: "home.other.org", Enabled: true})
+	r := s.Sync(context.Background(), "", false)
+	if len(o.calls) != 0 {
+		t.Fatalf("OVH called without a login: %+v", o.calls)
+	}
+	if r.Hosts[0].Result != "nologin" || !st.Snapshot().Hosts[0].Blocked {
+		t.Fatalf("report %+v", r)
 	}
 }
